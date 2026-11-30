@@ -3,7 +3,7 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bbn-mcp-server"
+name = "bbn-server"
 version = "0.1.0"
 description = "MCP server for Big Bang Nucleosynthesis (PRyMordial): light-element abundances vs baryon density, Delta N_eff and neutron lifetime, BBN/CMB concordance fits and HPC-dispatchable Omega_b h^2 x Delta N_eff grids."
 readme = "README.md"

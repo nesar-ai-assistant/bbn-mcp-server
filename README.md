@@ -1,7 +1,7 @@
-# bbn-mcp-server
+# bbn-server
 
-[![CI](https://github.com/nesar/bbn-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/nesar/bbn-mcp-server/actions/workflows/ci.yml)
-`analysis` `trial` `cosmology` `physics` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-mcp-servers/)
+[![CI](https://github.com/nesar/bbn-server/actions/workflows/ci.yml/badge.svg)](https://github.com/nesar/bbn-server/actions/workflows/ci.yml)
+`analysis` `trial` `cosmology` `physics` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-servers/)
 
 An MCP server that exposes science tools — Big Bang Nucleosynthesis, the
 particle physics of the universe's first three minutes — to any LLM agent:
@@ -9,8 +9,8 @@ light-element abundances as a function of the baryon density, extra
 relativistic species and the neutron lifetime, the BBN/CMB concordance
 fit, and joint Ω_b h² × ΔN_eff constraints whose PRyMordial grids can run on
 DOE HPC facilities. Built on the same pattern as
-[`spectra-mcp-server`](https://github.com/HEP-KE/spectra-mcp-server) and
-[`gaia-mcp-server`](https://github.com/HEP-KE/gaia-mcp-server); the
+[`power-spectrum-server`](https://github.com/HEP-KE/power-spectrum-server) and
+[`gaia-data-server`](https://github.com/HEP-KE/gaia-data-server); the
 multi-agent client in
 [`multiagent-client-demo`](https://github.com/HEP-KE/multiagent-client-demo)
 drives any of these servers unchanged.
@@ -113,7 +113,7 @@ Two conventions shared by every HEP-KE server:
 ## Install and run
 
 ```bash
-git clone https://github.com/nesar/bbn-mcp-server.git && cd bbn-mcp-server
+git clone https://github.com/nesar/bbn-server.git && cd bbn-server
 uv sync                                         # creates this server's own .venv from uv.lock
 uv run python scripts/setup_prymordial.py       # fetches PRyMordial + precomputes tables (~1 min, once)
 ./run_server.sh                                 # stdio (what agent clients launch)
@@ -143,11 +143,11 @@ Without uv: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`
 Claude Code (from the repo directory, `.mcp.json` is picked up automatically):
 
 ```bash
-claude mcp add bbn -- /path/to/bbn-mcp-server/run_server.sh
+claude mcp add bbn -- /path/to/bbn-server/run_server.sh
 ```
 
 Claude Desktop, Codex, ChatGPT, Antigravity and hep-genesis-agent: see
-[the library site](https://hep-ke.github.io/hep-mcp-servers/#connect) and
+[the library site](https://hep-ke.github.io/hep-servers/#connect) and
 [`docs/mcp-clients.md`](docs/mcp-clients.md).
 
 ## Run on HPC

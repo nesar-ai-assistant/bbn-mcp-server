@@ -51,7 +51,7 @@ wheels = [
 ]
 
 [[package]]
-name = "bbn-mcp-server"
+name = "bbn-server"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
