@@ -5,7 +5,7 @@ PRyMordial (Burns, Tait & Valli, EPJC 84 (2024) 86, arXiv:2307.07061) is not
 on PyPI — it is a clone-and-import package, GPL-3.0 licensed, so we keep it
 out of this repository and fetch it here instead:
 
-    python scripts/setup_prymordial.py
+    uv run python scripts/setup_prymordial.py
 
 This clones a pinned commit into extern/PRyMordial (override the location
 with the PRYM_DIR environment variable) and then runs one Standard Model

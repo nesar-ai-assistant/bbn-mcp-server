@@ -9,3 +9,6 @@ build/
 dist/
 .DS_Store
 extern/
+*.pyc
+.ruff_cache/
+*.part

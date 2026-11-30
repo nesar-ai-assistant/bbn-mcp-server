@@ -16,13 +16,16 @@ light-element abundances. How much Delta N_eff a particular particle model
 import csv
 import hashlib
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field, validate_call
+from pydantic import Field, validate_call
 
-from .bbn import eta10, run_bbn
-from .plotting import (CMB_BAND, LAB_BANDS, LINESTYLES, MUTED, OBS_BAND,
+from ..common import ArtifactResult, ok
+
+from . import kernels
+from .kernels import eta10
+from .plotting import (CMB_BAND, INK, LAB_BANDS, LINESTYLES, MUTED, OBS_BAND,
                        PALETTE, rc_params, wrap)
 
 # Observational anchors, quoted everywhere predictions are compared.
@@ -110,14 +113,6 @@ ScanParameter = Literal["omega_b_h2", "delta_neff", "tau_n_s"]
 Observable = Literal["Yp_BBN", "D_H_x1e5", "He3_H_x1e5", "Li7_H_x1e10"]
 
 
-class ArtifactResult(BaseModel):
-    """Uniform result contract returned by every tool."""
-
-    status: Literal["success"]
-    files: list[str]
-    message: str
-    metadata: dict[str, Any]
-
 
 def _slug(**params) -> str:
     """Short stable hash so scans at different inputs never overwrite."""
@@ -152,13 +147,31 @@ def _read_scan(path_str: str) -> tuple[dict[str, str], dict[str, np.ndarray]]:
             f"{missing or 'scanned_parameter header'}). Pass a file written "
             "by scan_bbn_parameter.")
     data = np.loadtxt(lines[i + 1:], delimiter=",", ndmin=2).T
-    return header, {name: col for name, col in zip(names, data)}
+    return header, {name: col for name, col in zip(names, data, strict=True)}
 
 
 def _outdir(output_dir: str) -> Path:
     outdir = Path(output_dir).expanduser().resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     return outdir
+def _run_points(points: list[dict], n_workers: int = 1) -> tuple[dict, str]:
+    """Run the bbn_abundance_points kernel: on the HPC site chosen with
+    set_dispatch if there is one (all cores of the node), else locally.
+    Returns (kernel result, where it ran)."""
+    from mcp_server.dispatch import remote_site, run_kernel  # lazy: server-only
+
+    from . import DISPATCH_KERNELS
+
+    site = remote_site()
+    if site:
+        spec = DISPATCH_KERNELS["bbn_abundance_points"]
+        out = run_kernel("bbn.kernels.bbn_abundance_points",
+                         {"points": points, "small_network": True, "n_workers": 0},
+                         pip_deps=spec["pip_deps"], duration=spec["duration_hint_s"])
+        return out["result"], out.get("host", site)
+    return kernels.bbn_abundance_points(points, small_network=True, n_workers=n_workers, fetch=False), "local"
+
+
 def _pulls(result: dict[str, float]) -> dict[str, dict[str, float | str]]:
     """Compare predictions with the observational anchors, in sigma."""
     comparison = {}
@@ -261,7 +274,7 @@ def compute_bbn_abundances(
     errors in quadrature). To explore a range, call scan_bbn_parameter once
     instead of calling this repeatedly.
     """
-    result = run_bbn(omega_b_h2, delta_neff, tau_n_s, small_network=False)
+    result = kernels.run_bbn(omega_b_h2, delta_neff, tau_n_s, small_network=False)
     return ArtifactResult(
         status="success",
         files=[],
@@ -281,7 +294,7 @@ def compute_bbn_abundances(
 
 @validate_call
 def scan_bbn_parameter(
-    output_dir: Annotated[str, Field(min_length=1)],
+    output_dir: Annotated[str, Field(min_length=1, description="Directory where output files are written.")],
     parameter: Annotated[ScanParameter, Field(description="Which input to vary: 'omega_b_h2' (baryon density — the Schramm plot; needed by fit_bbn_baryon_density), 'delta_neff' (dark radiation; each point re-solves the thermal history, ~10 s, max 9 points), or 'tau_n_s' (neutron lifetime).")],
     range_min: Annotated[float | None, Field(description="Lower end of the scan. Default: 0.010 (omega_b_h2), -1 (delta_neff), 866 (tau_n_s).")] = None,
     range_max: Annotated[float | None, Field(description="Upper end. Default: 0.032 (omega_b_h2), 2 (delta_neff), 896 (tau_n_s).")] = None,
@@ -315,15 +328,11 @@ def scan_bbn_parameter(
                          "points (each point is a full BBN run).")
 
     fixed = {"omega_b_h2": omega_b_h2, "delta_neff": delta_neff, "tau_n_s": tau_n_s}
-    rows = []
-    for value in np.linspace(lo, hi, n_points):
-        point = dict(fixed, **{parameter: float(value)})
-        r = run_bbn(point["omega_b_h2"], point["delta_neff"], point["tau_n_s"],
-                    small_network=True)
-        rows.append((point["omega_b_h2"], eta10(point["omega_b_h2"]),
-                     point["delta_neff"], r["Neff"], point["tau_n_s"],
-                     r["Yp_BBN"], r["D_H_x1e5"], r["He3_H_x1e5"],
-                     r["Li7_H_x1e10"]))
+    points = [dict(fixed, **{parameter: float(value)}) for value in np.linspace(lo, hi, n_points)]
+    res, computed_on = _run_points(points)
+    rows = [(p["omega_b_h2"], e10, p["delta_neff"], r["Neff"], p["tau_n_s"],
+             r["Yp_BBN"], r["D_H_x1e5"], r["He3_H_x1e5"], r["Li7_H_x1e10"])
+            for p, e10, r in zip(res["points"], res["eta10"], res["results"], strict=True)]
 
     held = {k: v for k, v in fixed.items() if k != parameter}
     slug = _slug(parameter=parameter, lo=lo, hi=hi, n=n_points, **held)
@@ -345,6 +354,7 @@ def scan_bbn_parameter(
             "fixed_inputs": held, "columns": SCAN_COLUMNS,
             "endpoints": {k: [round(float(col[k][0]), 4), round(float(col[k][-1]), 4)]
                           for k in ("Yp_BBN", "D_H_x1e5", "Li7_H_x1e10", "Neff")},
+            "computed_on": computed_on,
             "next": ("plot_bbn_scan for the figure"
                      + ("; fit_bbn_baryon_density for the BBN baryon density"
                         if parameter == "omega_b_h2" else "")),
@@ -362,7 +372,7 @@ def _scan_label(header: dict, varying: set[str]) -> str:
 @validate_call
 def plot_bbn_scan(
     scan_files: Annotated[list[str], Field(min_length=1, max_length=6, description="CSV(s) from scan_bbn_parameter, all scanning the SAME parameter (e.g. omega_b_h2 scans at delta_neff = 0 and 1 overlay as separate curves).")],
-    output_dir: Annotated[str, Field(min_length=1)],
+    output_dir: Annotated[str, Field(min_length=1, description="Directory where output files are written.")],
     observables: Annotated[list[Observable] | None, Field(description="Panels to draw, top to bottom. Default: Yp, D/H, He3/H, Li7/H for omega_b_h2 scans; Yp and D/H otherwise.")] = None,
     labels: Annotated[list[str] | None, Field(description="Short legend entry per scan file. Default: the fixed inputs that differ between files.")] = None,
     title: Annotated[str | None, Field(description="Optional title (wrapped). Leave unset for a paper-ready figure.")] = None,
@@ -411,7 +421,7 @@ def plot_bbn_scan(
                                  sharex=True, layout="constrained",
                                  squeeze=False)
         axes = axes[:, 0]
-        for ax, obs_key in zip(axes, panels):
+        for ax, obs_key in zip(axes, panels, strict=True):
             for i, (_, d) in enumerate(scans):
                 ax.plot(d[parameter], d[obs_key], color=PALETTE[i],
                         linestyle=LINESTYLES[i], label=legend_labels[i],
@@ -464,7 +474,7 @@ def plot_bbn_scan(
 
         handles, names = [], []
         for ax in axes:
-            for h, n in zip(*ax.get_legend_handles_labels()):
+            for h, n in zip(*ax.get_legend_handles_labels(), strict=True):
                 if n not in names:
                     handles.append(h)
                     names.append(n)
@@ -499,7 +509,7 @@ def plot_bbn_scan(
 def fit_bbn_baryon_density(
     scan_file: Annotated[str, Field(min_length=1, description="CSV from scan_bbn_parameter with parameter='omega_b_h2'; the range must bracket the minimum (e.g. 0.010-0.032).")],
     observables: Annotated[list[Literal["D_H_x1e5", "Yp_BBN"]],
-                           Field(min_length=1, description="Measured abundances in the chi^2: deuterium is the precision baryometer; helium is a weak cross-check.")] = ["D_H_x1e5", "Yp_BBN"],
+                           Field(min_length=1, description="Measured abundances in the chi^2: deuterium is the precision baryometer; helium is a weak cross-check.")] = ["D_H_x1e5", "Yp_BBN"],  # noqa: B006 - never mutated; shown in the MCP schema
 ) -> ArtifactResult:
     """Fit the baryon density preferred by BBN abundances and compare with the CMB.
 
@@ -560,3 +570,227 @@ def fit_bbn_baryon_density(
             ),
         },
     )
+
+
+# ============================================================ 2D grid (HPC)
+GRID_COLUMNS = SCAN_COLUMNS + ["chi2"]
+
+
+def _grid_chi2(row: dict, observables: list[str], cmb_prior: bool) -> float:
+    chi2 = sum(((row[name] - OBSERVATIONS[name]["value"]) / _total_error(OBSERVATIONS[name])) ** 2
+               for name in observables)
+    if cmb_prior:
+        chi2 += ((row["omega_b_h2"] - CMB_OMEGA_B["value"]) / CMB_OMEGA_B["error"]) ** 2
+    return float(chi2)
+
+
+def _fine_chi2(ob: np.ndarray, dn: np.ndarray, abundances: dict[str, np.ndarray],
+               observables: list[str], cmb_prior: bool, n_fine: int = 301):
+    """chi^2 on a fine (omega_b_h2, delta_neff) mesh from the grid ABUNDANCES.
+
+    The predictions are smooth, so they are interpolated (bicubic spline,
+    lower order on small grids) and chi^2 is formed afterwards - the same
+    approach as fit_bbn_baryon_density, and far less grid-dependent than
+    interpolating chi^2 itself. Returns (ob_fine, dn_fine, chi2[dn, ob]).
+    """
+    from scipy.interpolate import RectBivariateSpline
+
+    obf = np.linspace(ob.min(), ob.max(), n_fine)
+    dnf = np.linspace(dn.min(), dn.max(), n_fine)
+    kx, ky = min(3, len(dn) - 1), min(3, len(ob) - 1)
+    chi2 = np.zeros((n_fine, n_fine))
+    for name in observables:
+        pred = RectBivariateSpline(dn, ob, abundances[name], kx=kx, ky=ky)(dnf, obf)
+        chi2 += ((pred - OBSERVATIONS[name]["value"]) / _total_error(OBSERVATIONS[name])) ** 2
+    if cmb_prior:
+        chi2 += ((obf[None, :] - CMB_OMEGA_B["value"]) / CMB_OMEGA_B["error"]) ** 2
+    return obf, dnf, chi2
+
+
+def _interval_1d(x: np.ndarray, profile: np.ndarray, level: float = 1.0) -> list[float] | None:
+    """Delta chi^2 <= level interval of a 1D profile on a fine mesh; None if
+    it touches the edge of the scanned range (widen the grid)."""
+    inside = x[profile - profile.min() <= level]
+    if inside.size == 0 or inside.min() <= x.min() or inside.max() >= x.max():
+        return None
+    return [round(float(inside.min()), 5), round(float(inside.max()), 5)]
+
+
+def _grid_arrays(d: dict[str, np.ndarray]):
+    """Long-format grid columns -> (ob, dn, {column: 2D array [dn, ob]})."""
+    ob, dn = np.unique(d["omega_b_h2"]), np.unique(d["delta_neff"])
+    ii, jj = np.searchsorted(dn, d["delta_neff"]), np.searchsorted(ob, d["omega_b_h2"])
+    out = {}
+    for name, col in d.items():
+        arr = np.full((len(dn), len(ob)), np.nan)
+        arr[ii, jj] = col
+        out[name] = arr
+    return ob, dn, out
+
+
+def _read_grid(path_str: str) -> tuple[dict[str, str], dict[str, np.ndarray]]:
+    path = Path(path_str).expanduser().resolve()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header, i = {}, 0
+    while i < len(lines) and lines[i].startswith("#"):
+        key, _, value = lines[i].lstrip("# ").partition(":")
+        header[key.strip()] = value.strip()
+        i += 1
+    names = lines[i].split(",")
+    if header.get("grid") != "omega_b_h2 x delta_neff" or "chi2" not in names:
+        raise ValueError(f"{path.name} is not a scan_bbn_grid CSV. Pass a file written by scan_bbn_grid.")
+    data = np.loadtxt(lines[i + 1:], delimiter=",", ndmin=2).T
+    return header, dict(zip(names, data, strict=True))
+
+
+@validate_call
+def scan_bbn_grid(
+    output_dir: Annotated[str, Field(min_length=1, description="Directory where the grid CSV is written.")],
+    omega_b_h2_min: Annotated[float, Field(ge=0.005, le=0.05, description="Lowest Omega_b h^2 on the grid.")] = 0.019,
+    omega_b_h2_max: Annotated[float, Field(ge=0.005, le=0.05, description="Highest Omega_b h^2 on the grid.")] = 0.026,
+    n_omega_b: Annotated[int, Field(ge=3, le=60, description="Grid points in Omega_b h^2.")] = 8,
+    delta_neff_min: Annotated[float, Field(ge=-2.0, le=3.0, description="Lowest Delta N_eff on the grid.")] = -0.5,
+    delta_neff_max: Annotated[float, Field(ge=-2.0, le=3.0, description="Highest Delta N_eff on the grid.")] = 1.0,
+    n_delta_neff: Annotated[int, Field(ge=2, le=40, description="Grid points in Delta N_eff.")] = 4,
+    tau_n_s: Annotated[float, Field(ge=800.0, le=1000.0, description="Neutron lifetime held fixed, seconds.")] = 878.4,
+    observables: Annotated[list[Literal["D_H_x1e5", "Yp_BBN"]],
+                           Field(min_length=1, description="Measured abundances in the chi^2 (deuterium pins Omega_b h^2, helium pins N_eff).")] = ["D_H_x1e5", "Yp_BBN"],  # noqa: B006 - never mutated; shown in the MCP schema
+    cmb_prior: Annotated[bool, Field(description="Add the Planck Omega_b h^2 = 0.02237 +- 0.00015 as a Gaussian prior (BBN+CMB constraint on N_eff).")] = False,
+    n_workers: Annotated[int, Field(ge=0, le=256, description="Local worker processes (0 = every core, 1 = serial). Ignored under HPC dispatch, which always uses every core of the node.")] = 1,
+) -> ArtifactResult:
+    """Joint BBN constraint on baryon density and dark radiation: Omega_b h^2 x Delta N_eff grid.
+
+    Use for "how many relativistic species does BBN allow?" questions. Runs
+    PRyMordial (12-reaction network) at every grid point, builds chi^2 against
+    the measured D/H and/or Yp (measurement and nuclear-rate errors in
+    quadrature, optionally with the Planck Omega_b h^2 prior) and writes a
+    CSV (scan_bbn_parameter columns + chi2, one row per grid point). Metadata:
+    the grid best fit, the 1D profile-likelihood intervals (Delta chi^2 <= 1)
+    on Delta N_eff and Omega_b h^2, and N_eff. Pass the CSV to plot_bbn_grid.
+    HEAVY: every Delta N_eff != 0 point re-solves the thermal history (~4-10 s
+    per point on one laptop core; the default 8 x 4 grid takes ~1-2 min, a
+    30 x 15 grid ~30 min serial). With set_dispatch("polaris"|"perlmutter")
+    it runs as ONE facility job using every core of a node. Grid size is
+    capped at 1200 points.
+    """
+    if omega_b_h2_min >= omega_b_h2_max or delta_neff_min >= delta_neff_max:
+        raise ValueError("Each grid range needs min < max.")
+    if n_omega_b * n_delta_neff > 1200:
+        raise ValueError("At most 1200 grid points (each is a full BBN run); coarsen the grid.")
+    ob = np.linspace(omega_b_h2_min, omega_b_h2_max, n_omega_b)
+    dn = np.linspace(delta_neff_min, delta_neff_max, n_delta_neff)
+    points = [{"omega_b_h2": float(o), "delta_neff": float(d), "tau_n_s": tau_n_s} for d in dn for o in ob]
+    res, computed_on = _run_points(points, n_workers=n_workers)
+
+    rows, chi2 = [], []
+    for p, e10, r in zip(res["points"], res["eta10"], res["results"], strict=True):
+        row = dict(r, omega_b_h2=p["omega_b_h2"], delta_neff=p["delta_neff"], tau_n_s=p["tau_n_s"], eta10=e10)
+        c2 = _grid_chi2(row, list(observables), cmb_prior)
+        chi2.append(c2)
+        rows.append([row[c] for c in SCAN_COLUMNS] + [c2])
+    chi2 = np.array(chi2).reshape(len(dn), len(ob))
+    i, j = np.unravel_index(int(np.argmin(chi2)), chi2.shape)
+    neff_offset = float(res["results"][0]["Neff"] - res["points"][0]["delta_neff"])
+    abund = {name: np.array([r[name] for r in res["results"]]).reshape(len(dn), len(ob)) for name in observables}
+    obf, dnf, chi2f = _fine_chi2(ob, dn, abund, list(observables), cmb_prior)
+    fi, fj = np.unravel_index(int(np.argmin(chi2f)), chi2f.shape)
+
+    slug = _slug(ob=(omega_b_h2_min, omega_b_h2_max, n_omega_b), dn=(delta_neff_min, delta_neff_max, n_delta_neff),
+                 tau=tau_n_s, obs=tuple(observables), cmb=cmb_prior)
+    csv_path = _outdir(output_dir) / f"bbn_grid_{slug}.csv"
+    _write_csv(csv_path, {
+        "source": "PRyMordial (12-reaction network)",
+        "grid": "omega_b_h2 x delta_neff",
+        "observables": "+".join(observables),
+        "cmb_prior": str(bool(cmb_prior)),
+        "fixed": f"tau_n_s={tau_n_s:g}",
+    }, GRID_COLUMNS, rows)
+    dn_int, ob_int = _interval_1d(dnf, chi2f.min(axis=1)), _interval_1d(obf, chi2f.min(axis=0))
+    grid_best = {"omega_b_h2": round(float(ob[j]), 5), "delta_neff": round(float(dn[i]), 3),
+                 "chi2": round(float(chi2[i, j]), 3)}
+    best = {"omega_b_h2": round(float(obf[fj]), 5), "delta_neff": round(float(dnf[fi]), 3),
+            "Neff": round(float(dnf[fi]) + neff_offset, 3), "chi2_min": round(float(chi2f[fi, fj]), 3)}
+    return ok(
+        f"BBN grid {n_omega_b}x{n_delta_neff} ({len(points)} PRyMordial runs, {computed_on}): best fit "
+        f"omega_b h^2={best['omega_b_h2']:g}, Delta N_eff={best['delta_neff']:g} (chi2={best['chi2_min']:g}); "
+        f"Delta N_eff 68% interval {dn_int if dn_int else 'not closed on this grid - widen it'}.",
+        [csv_path],
+        grid={"omega_b_h2": [omega_b_h2_min, omega_b_h2_max, n_omega_b],
+              "delta_neff": [delta_neff_min, delta_neff_max, n_delta_neff], "tau_n_s": tau_n_s},
+        observables_used=list(observables), cmb_prior=cmb_prior,
+        best_fit=best, best_grid_point=grid_best,
+        delta_neff_68=dn_int, omega_b_h2_68=ob_int,
+        neff_sm=round(neff_offset, 3),
+        note="Best fit and intervals (profile likelihood, Delta chi^2 <= 1) come from spline-interpolated "
+             "abundances on a fine mesh inside the grid; a grid that does not bracket the 68% region "
+             "returns null intervals.",
+        computed_on=computed_on, kernel_elapsed_s=res.get("elapsed_s"),
+        next="plot_bbn_grid for the Delta chi^2 contours",
+    )
+
+
+scan_bbn_grid.weight = "heavy"
+scan_bbn_parameter.weight = "heavy"
+
+
+@validate_call
+def plot_bbn_grid(
+    grid_file: Annotated[str, Field(min_length=1, description="CSV written by scan_bbn_grid.")],
+    output_dir: Annotated[str, Field(min_length=1, description="Directory where the PNG (and PDF) is written.")],
+    save_pdf: Annotated[bool, Field(description="Also write a vector PDF next to the PNG.")] = False,
+) -> ArtifactResult:
+    """Plot the BBN Omega_b h^2 x Delta N_eff constraint from a scan_bbn_grid CSV.
+
+    Use after scan_bbn_grid. Draws the 68% and 95% joint contours (Delta
+    chi^2 = 2.30, 6.18), the grid best fit, the Planck CMB Omega_b h^2 band
+    and the Standard Model line Delta N_eff = 0 (N_eff = 3.044). Contours use
+    the same spline-interpolated abundances as scan_bbn_grid's intervals.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    header, d = _read_grid(grid_file)
+    observables = [o for o in header.get("observables", "D_H_x1e5+Yp_BBN").split("+") if o in OBSERVATIONS]
+    cmb_prior = header.get("cmb_prior", "False") == "True"
+    ob0, dn0, arrays = _grid_arrays(d)
+    if np.isnan(arrays["chi2"]).any():
+        raise ValueError(f"{Path(grid_file).name} is not a complete rectangular grid.")
+    ob, dn, chi2 = _fine_chi2(ob0, dn0, arrays, observables, cmb_prior)
+    dchi2 = chi2 - chi2.min()
+    i, j = np.unravel_index(int(np.argmin(chi2)), chi2.shape)
+    label = "+".join(OBSERVABLE_AXES[o][1] for o in observables) + (" + CMB $\\Omega_b h^2$" if cmb_prior else "")
+
+    with plt.rc_context(rc_params()):
+        fig, ax = plt.subplots(figsize=(6.4, 5.0), layout="constrained")
+        ax.axvspan(CMB_OMEGA_B["value"] - CMB_OMEGA_B["error"], CMB_OMEGA_B["value"] + CMB_OMEGA_B["error"],
+                   color=CMB_BAND, alpha=0.3, linewidth=0, zorder=1)
+        ax.axhline(0.0, color=MUTED, linewidth=0.9, linestyle=":", zorder=2)
+        ax.contourf(ob, dn, dchi2, levels=[0, 6.18], colors=[PALETTE[0]], alpha=0.3, zorder=3)
+        ax.contourf(ob, dn, dchi2, levels=[0, 2.30], colors=[PALETTE[0]], alpha=0.5, zorder=4)
+        ax.plot(ob0[np.newaxis, :].repeat(len(dn0), 0).ravel(), dn0[:, np.newaxis].repeat(len(ob0), 1).ravel(),
+                ".", color=MUTED, markersize=2.5, zorder=5)
+        ax.contour(ob, dn, dchi2, levels=[2.30, 6.18], colors=[PALETTE[0]], linewidths=1.0, zorder=5)
+        ax.plot(ob[j], dn[i], "+", color=INK, markersize=10, zorder=6)
+        ax.set_xlabel(SCAN_PARAMETERS["omega_b_h2"]["label"])
+        ax.set_ylabel(SCAN_PARAMETERS["delta_neff"]["label"])
+        handles = [Patch(color=PALETTE[0], alpha=0.8, label=f"BBN 68%, 95% ({label})"),
+                   Patch(color=CMB_BAND, alpha=0.3, label=r"Planck CMB $\Omega_b h^2$"),
+                   Line2D([], [], color=MUTED, linestyle=":", label=r"Standard Model ($N_{\rm eff}=3.044$)"),
+                   Line2D([], [], color=INK, marker="+", linestyle="", label="best fit"),
+                   Line2D([], [], color=MUTED, marker=".", linestyle="", label="PRyMordial grid points")]
+        fig.legend(handles=handles, labels=[wrap(h.get_label(), 44) for h in handles],
+                   loc="outside lower center", ncol=2, borderaxespad=0.3)
+        out = _outdir(output_dir)
+        plot_path = out / f"bbn_grid_{_slug(f=grid_file)}.png"
+        fig.savefig(plot_path, bbox_inches="tight", pad_inches=0.08, facecolor="white")
+        files = [str(plot_path)]
+        if save_pdf:
+            fig.savefig(plot_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.08)
+            files.append(str(plot_path.with_suffix(".pdf")))
+        plt.close(fig)
+    return ok("Plotted the BBN Omega_b h^2 x Delta N_eff contours (Delta chi^2 = 2.30, 6.18).", files,
+              best_fit={"omega_b_h2": round(float(ob[j]), 5), "delta_neff": round(float(dn[i]), 3)},
+              observables=observables, cmb_prior=cmb_prior, grid_shape=[len(dn0), len(ob0)])
