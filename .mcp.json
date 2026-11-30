@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "bbn": {
-      "command": "python",
-      "args": ["-m", "mcp_server", "--transport", "stdio"]
+      "command": "./run_server.sh",
+      "args": ["--transport", "stdio"]
     }
   }
 }

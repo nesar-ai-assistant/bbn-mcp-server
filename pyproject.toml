@@ -3,28 +3,40 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bbn-mcp-server"
+name = "bbn-server"
 version = "0.1.0"
-description = "MCP server exposing Big Bang Nucleosynthesis tools (PRyMordial) for the HEP-KE tutorial."
+description = "MCP server for Big Bang Nucleosynthesis (PRyMordial): light-element abundances vs baryon density, Delta N_eff and neutron lifetime, BBN/CMB concordance fits and HPC-dispatchable Omega_b h^2 x Delta N_eff grids."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "mcp[cli]>=1.27,<2",
     "pydantic>=2,<3",
     "numpy",
     "scipy",
     "matplotlib>=3.8",
-    # PRyMordial's recommended accelerators (PRyMordial itself is fetched
-    # from GitHub by scripts/setup_prymordial.py — it is not on PyPI):
+    # PRyMordial's recommended accelerators. PRyMordial itself (GPL-3.0, not
+    # on PyPI, no setup.py) is fetched at a pinned commit by
+    # scripts/setup_prymordial.py into extern/ - see README "Install and run".
     "numba",
     "numdifftools",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "anyio", "ruff"]
+# hpc = ["hep-genesis[iri]"]  # server-side dispatch: pip install -e <hep-genesis-agent>/backend[iri]
 
 [tool.mcp-server]
-tool_modules = ["tools"]
+name = "BBN MCP Server"
+skill_prefix = "bbn"
+port = 8006
+hpc = true
+tags = ["analysis", "trial", "cosmology", "physics"]
+instructions_file = "mcp_server/INSTRUCTIONS.md"
+tool_modules = [
+    "tools.meta",
+    "tools.bbn",
+    "mcp_server.dispatch",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -33,3 +45,15 @@ include = ["mcp_server*", "tools*"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "network: needs internet (deselect with -m 'not network')",
+    "slow: takes more than ~30 s (deselect with -m 'not slow')",
+]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["extern"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501", "B008"]
