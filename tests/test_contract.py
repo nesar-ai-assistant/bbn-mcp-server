@@ -175,7 +175,7 @@ def test_kernels_import_like_on_a_compute_node():
 
     modules = sorted({"tools." + k["function"].rpartition(".")[0].removeprefix("tools.")
                       for k in export_dispatch_pack()["dispatch_pack"]["kernels"].values()
-                      if not k.get("env_kernel")})
+                      if not (k.get("env_kernel") or k.get("env_setup_required"))})  # env kernels: own stack
     r = subprocess.run([sys.executable, "-c", _NODE_IMPORT, str(REPO / "tools"), json.dumps(modules)],
                        capture_output=True, text=True, cwd=REPO)
     assert r.returncode == 0, ("a kernel module (or its family __init__) imports matplotlib/mcp at module "
