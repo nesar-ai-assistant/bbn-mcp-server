@@ -30,7 +30,7 @@ name = "BBN MCP Server"
 skill_prefix = "bbn"
 port = 8006
 hpc = true
-tags = ["analysis", "trial", "cosmology", "physics"]
+tags = ["analysis", "trial", "cosmology", "nuclear-physics"]
 instructions_file = "mcp_server/INSTRUCTIONS.md"
 tool_modules = [
     "tools.meta",

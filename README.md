@@ -1,7 +1,7 @@
 # bbn-server
 
 [![CI](https://github.com/nesar/bbn-server/actions/workflows/ci.yml/badge.svg)](https://github.com/nesar/bbn-server/actions/workflows/ci.yml)
-`analysis` `trial` `cosmology` `physics` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-servers/)
+`analysis` `trial` `cosmology` `nuclear-physics` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-servers/)
 
 An MCP server that exposes science tools — Big Bang Nucleosynthesis, the
 particle physics of the universe's first three minutes — to any LLM agent:
@@ -20,7 +20,7 @@ drives any of these servers unchanged.
 | | |
 |---|---|
 | Category | analysis, trial |
-| Domain | cosmology, physics |
+| Domain | cosmology, nuclear physics |
 | HPC dispatch | yes (IRI + Globus via hep-genesis) |
 | Skill prefix | `bbn` (`list_bbn_skills`, `load_bbn_skill`) |
 | Default port | `8006` (streamable-http) |
